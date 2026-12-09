@@ -45,6 +45,10 @@ that the same controller returns on `/dev/print-appliance`. The updater restores
 the daemon if it was running before the upload. Confirm that the screen shows
 host status and the daemon reports a controller handshake.
 
+The updater uses `sudo` to manage the daemon. If Linux still shows the old USB
+interface after the Arduino touch, it runs `usbreset` against that one USB
+device so the loader can re-enumerate.
+
 ## Local controls
 
 See the [button and portal reference](../../docs/firmware.md#local-controls)

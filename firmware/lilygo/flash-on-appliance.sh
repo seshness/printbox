@@ -41,13 +41,14 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+sudo -v
 if systemctl is-active --quiet "$service"; then
-    sudo -v
     restore_service=true
     sudo -n systemctl stop "$service"
 fi
 
-uv run --locked --group firmware pio run --target nobuild --target upload --upload-port "$controller"
+PRINTBOX_APPLIANCE_UPLOAD=1 uv run --locked --group firmware pio run \
+    --target nobuild --target upload --upload-port "$controller"
 
 for _ in $(seq 1 30); do
     if properties=$(udevadm info --query=property --name="$controller" 2>/dev/null) &&
