@@ -1,0 +1,103 @@
+---
+- name: Require automatic printer selection without a fixed destination
+  ansible.builtin.assert:
+    that:
+      - not printbox_printer_uri and not printbox_printer_model and not printbox_printer_media
+    fail_msg: Use an explicit backend to configure a printer URI, driver, or paper size.
+
+- name: Retire the periodic automatic printer setup
+  ansible.builtin.import_tasks: stop-auto.yml
+
+- name: Disable competing queue discovery
+  ansible.builtin.import_tasks: disable-backends.yml
+  vars:
+    printbox_competing_printer_units: [cups-browsed.service]
+
+- name: Install USB monitoring, driverless support and common legacy printer drivers
+  ansible.builtin.apt:
+    name: >-
+      {{ ['ipp-usb', 'python3-cups', 'python3-pyudev'] + printbox_auto_printer_driver_packages
+         + printbox_printer_driver_packages }}
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+
+- name: Keep printer discovery on the appliance
+  ansible.builtin.copy:
+    dest: /etc/avahi/avahi-daemon.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [server]
+      allow-interfaces=lo
+      [wide-area]
+      enable-wide-area=no
+      [publish]
+      disable-publishing=yes
+  notify: Restart local Avahi
+
+- name: Expose USB printers only on loopback
+  ansible.builtin.copy:
+    dest: /etc/ipp-usb/ipp-usb.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [network]
+      interface = loopback
+      ipv6 = disable
+      dns-sd = disable
+      [logging]
+      device-log = error
+      main-log = error
+      console-log = error
+  notify: Restart ipp-usb
+  register: printbox_ipp_usb_settings
+
+- name: Allow ipp-usb to start with attached USB printers
+  ansible.builtin.systemd_service:
+    name: ipp-usb.service
+    masked: false
+    state: started
+  when: not ansible_check_mode
+
+- name: Create the directory for the automatic queue tools
+  ansible.builtin.file:
+    path: /usr/local/libexec/printbox
+    owner: root
+    group: root
+    mode: "0755"
+    state: directory
+
+- name: Install the automatic queue setup tools
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/libexec/printbox/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [monitor_printer.py, reconcile_printer.py, legacy_usb.py, ipp_usb.py, configure-queue.py]
+  register: printbox_printer_tools
+
+- name: Install the automatic printer monitor service
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../systemd/printbox-auto-printer.service"
+    dest: /etc/systemd/system/printbox-auto-printer.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_printer_unit
+
+- name: Apply printer backend configuration before enabling discovery
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the automatic USB printer monitor
+  ansible.builtin.systemd_service:
+    name: printbox-auto-printer.service
+    enabled: true
+    daemon_reload: "{{ printbox_printer_unit.changed }}"
+    state: >-
+      {{ 'restarted' if (printbox_printer_unit.changed or printbox_printer_tools.changed
+                         or printbox_ipp_usb_settings.changed) else 'started' }}
+  when: not ansible_check_mode

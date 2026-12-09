@@ -1,0 +1,38 @@
+---
+- name: Install interface-specific wired DHCP profiles
+  ansible.builtin.copy:
+    dest: "/etc/NetworkManager/system-connections/printbox-wired-{{ item }}.nmconnection"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      [connection]
+      id=Printbox wired {{ item }}
+      uuid={{ (inventory_hostname + ':wired:' + item) | to_uuid }}
+      type=ethernet
+      interface-name={{ item }}
+      autoconnect=true
+      autoconnect-priority=100
+      autoconnect-retries=0
+
+      [ethernet]
+
+      [ipv4]
+      method=auto
+      link-local=4
+      dhcp-timeout=15
+
+      [ipv6]
+      method=auto
+  loop: "{{ printbox_ssh_ethernet_interfaces }}"
+
+- name: Load wired profiles without replacing active connections
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/nmcli
+      - connection
+      - load
+      - "/etc/NetworkManager/system-connections/printbox-wired-{{ item }}.nmconnection"
+  loop: "{{ printbox_ssh_ethernet_interfaces }}"
+  changed_when: false
+  when: not ansible_check_mode and not printbox_bootstrap_only | bool

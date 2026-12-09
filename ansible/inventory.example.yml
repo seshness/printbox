@@ -1,0 +1,23 @@
+---
+printboxes:
+  vars:
+    ansible_user: appliance-admin  # Existing named administrator with a verified SSH key and sudo
+  hosts:
+    printbox1:
+      ansible_host: printbox1.example.ts.net
+      printbox_wifi_interface: REPLACE_ME
+      printbox_ssh_ethernet_interfaces: [enp1s0]  # Use the actual wired interface name.
+    printbox2:
+      ansible_host: printbox2.example.ts.net
+      printbox_wifi_interface: REPLACE_ME
+      printbox_ssh_ethernet_interfaces: [enp1s0]  # Verify the name on this host.
+      # printbox_hardware_watchdog_enabled: true  # Bench-verified hardware only.
+  # Per-host variables once verified:
+  # printbox_cups_aliases: [printbox1.example.ts.net]
+  # USB printers are set up automatically by default. Override for a manual queue:
+  # printbox_printer_backend: ipp-usb
+  # printbox_printer_uri: ipp://127.0.0.1:60000/ipp/print
+  # printbox_printer_model: everywhere
+  # printbox_printer_media: A4
+  # printbox_management_enabled: true
+  # printbox_serial_usb_serial: "REPLACE_ME"  # Optional if multiple Printbox controllers are attached.

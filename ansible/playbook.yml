@@ -1,0 +1,76 @@
+---
+- name: Provision one Debian print appliance at a time
+  hosts: printboxes
+  serial: 1
+  order: sorted
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  vars:
+    ansible_connection: ssh
+    printbox_ssh_auth_args: >-
+      -o PreferredAuthentications=publickey -o PasswordAuthentication=no
+      -o KbdInteractiveAuthentication=no -o BatchMode=yes
+    ansible_ssh_args: >-
+      -o ControlMaster=auto -o ControlPersist=60s {{ printbox_ssh_auth_args }}
+  pre_tasks:
+    - name: Identify the actual OpenSSH login before privilege escalation
+      ansible.builtin.command: /usr/bin/id -un
+      become: false
+      register: printbox_login_user
+      changed_when: false
+      check_mode: false
+      tags: [always]
+
+    - name: Require the named non-root administrator on the actual connection
+      ansible.builtin.assert:
+        that:
+          - ansible_user is defined
+          - printbox_login_user.stdout == ansible_user
+          - printbox_login_user.stdout != 'root'
+        fail_msg: Set ansible_user to the non-root account actually used by OpenSSH and reconcile any SSH user override.
+      tags: [always]
+
+    - name: Gather facts after validating the SSH login
+      ansible.builtin.setup:
+        gather_subset: ['!all', min]
+      tags: [always]
+
+    - name: Require supported platform and inventory
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in ['printbox1', 'printbox2']
+          - ansible_facts.distribution == 'Debian'
+          - ansible_facts.distribution_major_version == '13'
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_port | default(22) | int == 22
+          - printbox_wifi_interface | default('') != 'REPLACE_ME'
+          - printbox_wifi_interface | default('') is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$')
+        fail_msg: Supply the actual Wi-Fi interface and a non-root SSH administrator on port 22 for Debian 13 amd64.
+      tags: [always]
+
+    - name: Validate the wired recovery configuration
+      ansible.builtin.assert:
+        that:
+          - printbox_ssh_ethernet_interfaces is sequence
+          - printbox_ssh_ethernet_interfaces is not string
+          - printbox_ssh_ethernet_interfaces is not mapping
+          - printbox_ssh_ethernet_interfaces | select('string') | list == printbox_ssh_ethernet_interfaces
+          - printbox_ssh_ethernet_interfaces | reject('match', '^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$') | list | length == 0
+          - printbox_ssh_ethernet_interfaces | unique | list | length == printbox_ssh_ethernet_interfaces | length
+          - printbox_ssh_ethernet_interfaces | intersect(['lo', 'tailscale0', printbox_wifi_interface]) | length == 0
+      tags: [always]
+
+  roles:
+    - role: base
+    - role: networking
+      tags: [wifi]
+    - role: tailscale
+    - role: firewall
+      when: not printbox_bootstrap_only | bool
+      tags: [firewall]
+    - role: printing
+      tags: [printing]
+    - role: management
+      when: not printbox_bootstrap_only | bool
+      tags: [management]

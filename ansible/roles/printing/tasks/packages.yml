@@ -1,0 +1,9 @@
+---
+- name: Install CUPS packages without starting services from package scripts
+  ansible.builtin.apt:
+    name: >-
+      {{ ['cups', 'cups-client', 'cups-filters']
+         + (printbox_printer_driver_packages if not printbox_bootstrap_only | bool else []) }}
+    state: present
+    install_recommends: false
+    policy_rc_d: 101

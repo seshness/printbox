@@ -1,0 +1,14 @@
+---
+- name: Restart ipp-usb
+  ansible.builtin.systemd_service:
+    name: ipp-usb.service
+    state: restarted
+
+- name: Restart CUPS
+  ansible.builtin.systemd_service:
+    name: cups.service
+    state: restarted
+
+- name: Restart local Avahi
+  ansible.builtin.command: /usr/bin/systemctl try-restart avahi-daemon.service
+  changed_when: true

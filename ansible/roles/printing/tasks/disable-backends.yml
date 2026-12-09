@@ -1,0 +1,25 @@
+---
+- name: Mask competing printer backends
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop: "{{ printbox_competing_printer_units }}"
+  when: not ansible_check_mode
+
+- name: Check which masked backends are running
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, is-active, "{{ item }}"]
+  loop: "{{ printbox_competing_printer_units }}"
+  register: printbox_competing_printer_services
+  changed_when: false
+  failed_when: printbox_competing_printer_services.rc not in [0, 3, 4]
+  when: not ansible_check_mode
+
+- name: Stop running masked backends
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+  loop: "{{ printbox_competing_printer_services.results | selectattr('stdout', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode and item.stdout in ['active', 'activating', 'deactivating', 'reloading']

@@ -1,0 +1,102 @@
+---
+- name: Locate the installed GRUB configuration
+  ansible.builtin.stat:
+    path: /boot/grub/grub.cfg
+    follow: true
+    get_attributes: false
+    get_checksum: false
+    get_mime: false
+  register: printbox_grub_config
+
+- name: Manage the timeout on hosts with an installed GRUB configuration
+  when: printbox_grub_config.stat.isreg | default(false)
+  vars:
+    # Match Debian's recordfail and normal paths. An EFI override would supersede the normal timeout.
+    printbox_grub_timeout_pattern: |-
+      (?m)^[ \t]*if \[ "\$\{recordfail\}" = 1 \] ; then
+      [ \t]+set timeout=30
+      [ \t]*else
+      [ \t]+if \[ x\$feature_timeout_style = xy \] ; then
+      [ \t]+set timeout_style=menu
+      [ \t]+set timeout=2
+      (?:[ \t]*#[^\n]*\n)*[ \t]+else
+      [ \t]+set timeout=2
+      [ \t]+fi
+      [ \t]*fi\n(?![ \t]*if \[ \$grub_platform = efi \]; then\n[ \t]+set timeout=)
+  block:
+    - name: Ensure the Debian GRUB drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/default/grub.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Set the visible GRUB menu and failed-boot timeouts
+      ansible.builtin.copy:
+        dest: /etc/default/grub.d/99-printbox-timeout.cfg
+        content: |
+          GRUB_TIMEOUT_STYLE=menu
+          GRUB_TIMEOUT=2
+          GRUB_RECORDFAIL_TIMEOUT=30
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /bin/sh -n %s
+
+    - name: Read the installed GRUB configuration
+      ansible.builtin.slurp:
+        src: /boot/grub/grub.cfg
+      register: printbox_grub_current
+
+    - name: Regenerate GRUB if the installed timeout policy differs
+      when:
+        - not ansible_check_mode
+        - (printbox_grub_current.content | b64decode) is not search(printbox_grub_timeout_pattern)
+      block:
+        - name: Create a staging directory for GRUB generation
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .printbox-grub
+          register: printbox_grub_staging
+
+        # With -o, Debian's grub-mkconfig checks the generated script before writing the output.
+        - name: Generate a syntax-checked GRUB configuration
+          ansible.builtin.command:
+            argv: [/usr/sbin/grub-mkconfig, -o, "{{ printbox_grub_staging.path }}/grub.cfg"]
+          changed_when: false
+
+        - name: Read the staged GRUB configuration
+          ansible.builtin.slurp:
+            src: "{{ printbox_grub_staging.path }}/grub.cfg"
+          register: printbox_grub_candidate
+
+        - name: Verify the staged GRUB timeouts and menu choices
+          vars:
+            printbox_grub_menu_pattern: '(?m)^[ \t]*(?:menuentry |submenu |set default=).*$'
+          ansible.builtin.assert:
+            that:
+              - (printbox_grub_candidate.content | b64decode) is search(printbox_grub_timeout_pattern)
+              - >-
+                (printbox_grub_candidate.content | b64decode | regex_findall(printbox_grub_menu_pattern))
+                == (printbox_grub_current.content | b64decode | regex_findall(printbox_grub_menu_pattern))
+            fail_msg: >-
+              The generated GRUB configuration must have a 2-second visible menu and a 30-second recordfail
+              timeout, with the existing default entry and menu choices in their current order.
+
+        - name: Install the validated GRUB configuration
+          ansible.builtin.copy:
+            src: "{{ printbox_grub_staging.path }}/grub.cfg"
+            dest: /boot/grub/grub.cfg
+            remote_src: true
+            follow: true
+            owner: "{{ printbox_grub_config.stat.uid }}"
+            group: "{{ printbox_grub_config.stat.gid }}"
+            mode: "{{ printbox_grub_config.stat.mode }}"
+
+      always:
+        - name: Remove the GRUB staging directory
+          ansible.builtin.file:
+            path: "{{ printbox_grub_staging.path }}"
+            state: absent
+          when: printbox_grub_staging.path is defined

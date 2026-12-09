@@ -1,0 +1,23 @@
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+.pio/
+*.retry
+
+# Deployment data and local artifacts
+/ansible/inventory.yml
+/ansible/inventory.local.yml
+/ansible/host_vars/
+/ansible/vault/
+/recovery/backups/
+/reviews/
+.env
+.env.*
+*.age
+*.img
+*.iso
+*.log

@@ -1,0 +1,151 @@
+---
+- name: Validate the Tailscale transport port
+  ansible.builtin.assert:
+    that: 1024 <= printbox_tailscale_udp_port | int <= 65535
+
+- name: Read the actual SSH session endpoints before privilege escalation
+  ansible.builtin.command: /usr/bin/printenv SSH_CONNECTION
+  become: false
+  register: printbox_ssh_connection
+  changed_when: false
+  check_mode: false
+
+- name: Check that present wired SSH devices are Ethernet and managed by NetworkManager
+  ansible.builtin.command:
+    argv: [/usr/bin/nmcli, --terse, --get-values, GENERAL.TYPE,GENERAL.NM-MANAGED, device, show, "{{ item }}"]
+  environment:
+    LC_ALL: C
+  register: printbox_ethernet_device
+  changed_when: false
+  failed_when: >-
+    printbox_ethernet_device.rc != 10 and
+    (printbox_ethernet_device.rc != 0 or printbox_ethernet_device.stdout_lines != ['ethernet', 'yes'])
+  check_mode: false
+  loop: "{{ printbox_ssh_ethernet_interfaces }}"
+
+- name: Install nftables without starting the distribution ruleset loader
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+
+- name: Detect a competing nftables ruleset loader
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, show, nftables.service, --property=UnitFileState,ActiveState, --value]
+  register: printbox_nftables_unit
+  changed_when: false
+  check_mode: false
+
+- name: Require exclusive ownership of the persistent appliance table
+  ansible.builtin.assert:
+    that:
+      - "'active' not in printbox_nftables_unit.stdout_lines"
+      - "'activating' not in printbox_nftables_unit.stdout_lines"
+      - "'enabled' not in printbox_nftables_unit.stdout_lines"
+      - "'enabled-runtime' not in printbox_nftables_unit.stdout_lines"
+    fail_msg: The stock nftables service can flush the entire ruleset. Reconcile it from the console before provisioning.
+
+- name: Install the firewall transaction helper
+  ansible.builtin.copy:
+    src: printbox-firewall
+    dest: /usr/local/sbin/printbox-firewall
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether the preflight helper already exists in check mode
+  ansible.builtin.stat:
+    path: /usr/local/sbin/printbox-firewall
+  register: printbox_firewall_helper
+  when: ansible_check_mode
+
+- name: Verify the live SSH session and its return route use tailscale0
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/printbox-firewall
+      - preflight
+      - "{{ printbox_ssh_connection.stdout }}"
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or printbox_firewall_helper.stat.exists
+
+- name: Create the root-only firewall state directory
+  ansible.builtin.file:
+    path: /etc/printbox-firewall
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Render and validate the appliance rules
+  ansible.builtin.template:
+    src: firewall.nft.j2
+    dest: "/etc/printbox-firewall/{{ item }}.nft"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: /usr/sbin/nft -c -f %s
+  vars:
+    printbox_firewall_recovery: "{{ item == 'recovery-candidate' }}"
+  loop: [candidate, recovery-candidate]
+  when: not ansible_check_mode
+
+- name: Install the firewall boot unit
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../systemd/printbox-firewall.service"
+    dest: /etc/systemd/system/printbox-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_firewall_unit
+
+- name: Validate the firewall boot unit
+  ansible.builtin.command: /usr/bin/systemd-analyze verify /etc/systemd/system/printbox-firewall.service
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Apply the firewall with rollback armed and confirm via a fresh SSH connection
+  when: not ansible_check_mode
+  block:
+    - name: Arm timed rollback and stage the candidate
+      ansible.builtin.command: /usr/local/sbin/printbox-firewall apply
+      register: printbox_firewall_apply
+      changed_when: printbox_firewall_apply.stdout != 'unchanged'
+
+    - name: Verify a fresh key-authenticated SSH connection
+      ansible.builtin.wait_for_connection:
+        connect_timeout: 5
+        sleep: 2
+        timeout: 45
+      vars:
+        ansible_ssh_args: >-
+          -o ControlMaster=no -o ControlPath=none {{ printbox_ssh_auth_args }}
+      when: printbox_firewall_apply.changed
+
+    - name: Commit the verified table for subsequent boots
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/printbox-firewall, commit, "{{ printbox_firewall_apply.stdout }}"]
+      changed_when: true
+      when: printbox_firewall_apply.changed
+  rescue:
+    - name: Revert the firewall immediately when SSH is still reachable
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/printbox-firewall, rollback, "{{ printbox_firewall_apply.stdout }}"]
+      changed_when: true
+      when: printbox_firewall_apply.stdout | default('') is match('^[a-f0-9]{16}$')
+
+    - name: Stop the rollout after a firewall verification failure
+      ansible.builtin.fail:
+        msg: Firewall confirmation failed. The host-local timer restores the prior appliance table if SSH was interrupted.
+
+- name: Start the committed firewall and enable it for subsequent boots
+  ansible.builtin.systemd_service:
+    name: printbox-firewall.service
+    state: started
+    enabled: true
+    daemon_reload: "{{ printbox_firewall_unit.changed }}"
+  when: not ansible_check_mode
+
+- name: Harden OpenSSH after establishing the appliance firewall
+  ansible.builtin.import_tasks: ssh.yml

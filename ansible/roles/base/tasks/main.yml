@@ -1,0 +1,70 @@
+---
+- name: Install base Debian packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - firmware-iwlwifi
+      - intel-microcode
+      - iproute2
+      - openssh-server
+      - python3
+      - sudo
+      - systemd-timesyncd
+      - usbutils
+      - pciutils
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+
+- name: Resolve the appliance hostname locally
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: "127.0.1.1 {{ inventory_hostname }}"
+
+- name: Set the appliance hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+    use: debian
+
+- name: Read the system timezone
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: printbox_current_timezone
+  changed_when: false
+  check_mode: false
+
+- name: Set the site timezone
+  ansible.builtin.command:
+    argv: [timedatectl, set-timezone, "{{ printbox_timezone }}"]
+  changed_when: true
+  when: printbox_current_timezone.stdout != printbox_timezone
+
+- name: Enable time synchronization
+  ansible.builtin.systemd_service:
+    name: systemd-timesyncd.service
+    enabled: true
+    state: started
+
+- name: Mask sleep targets for unattended operation
+  ansible.builtin.systemd_service:
+    name: "{{ item }}.target"
+    masked: true
+  loop: [sleep, suspend, hibernate, hybrid-sleep, suspend-then-hibernate]
+
+- name: Reduce routine writes to the appliance storage
+  ansible.builtin.import_tasks: storage.yml
+  tags: [storage]
+
+- name: Configure unattended Debian security upgrades
+  ansible.builtin.import_tasks: unattended-upgrades.yml
+  tags: [unattended-upgrades]
+
+- name: Configure the GRUB boot menu timeout
+  ansible.builtin.import_tasks: grub.yml
+  tags: [boot-loader]
+
+- name: Configure unattended host recovery
+  ansible.builtin.import_tasks: watchdog.yml
+  tags: [host-recovery]

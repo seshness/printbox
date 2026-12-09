@@ -1,0 +1,15 @@
+[Unit]
+Description=Printbox host firewall
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Before=network-pre.target ssh.service ssh.socket cups.service cups.socket shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/printbox-firewall load
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

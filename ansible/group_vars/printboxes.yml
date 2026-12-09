@@ -1,0 +1,27 @@
+---
+printbox_timezone: Etc/UTC
+printbox_bootstrap_only: false
+printbox_bluetooth_enabled: false
+printbox_tailscale_package: tailscale
+printbox_tailscale_udp_port: 41641
+printbox_ssh_ethernet_interfaces: []
+printbox_hardware_watchdog_enabled: false
+
+printbox_ipp_ipv6: false
+printbox_cups_aliases: []
+printbox_printer_backend: auto  # auto, unmanaged, usb or ipp-usb
+printbox_printer_uri: ""
+printbox_printer_model: ""
+printbox_printer_media: ""
+printbox_printer_driver_packages: []
+printbox_auto_printer_driver_packages:
+  - printer-driver-brlaser
+  - printer-driver-escpr
+  - printer-driver-gutenprint
+  - printer-driver-hpcups
+
+printbox_management_enabled: false
+printbox_serial_usb_vendor: ""
+printbox_serial_usb_product: ""
+printbox_serial_usb_serial: ""
+printbox_serial_usb_interface: ""

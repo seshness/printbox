@@ -1,0 +1,193 @@
+---
+- name: Validate any configured USB CDC selectors
+  ansible.builtin.assert:
+    that:
+      - printbox_serial_usb_vendor is string and printbox_serial_usb_vendor is match('^([a-f0-9]{4})?$')
+      - printbox_serial_usb_product is string and printbox_serial_usb_product is match('^([a-f0-9]{4})?$')
+      - printbox_serial_usb_serial is string and printbox_serial_usb_serial is match('^[A-Za-z0-9._:-]*$')
+      - printbox_serial_usb_interface is string and printbox_serial_usb_interface is match('^([a-f0-9]{2})?$')
+    fail_msg: Supply USB selectors as quoted strings or leave them unset for discovery.
+
+- name: Identify exactly one attached controller before installing device access
+  ansible.builtin.script:
+    cmd: >-
+      verify-controller.py find {{ printbox_serial_usb_vendor | quote }} {{ printbox_serial_usb_product | quote }}
+      {{ printbox_serial_usb_serial | quote }} {{ printbox_serial_usb_interface | quote }}
+    executable: /usr/bin/python3
+  register: printbox_serial_controller
+  changed_when: false
+
+- name: Read the selected controller's stable USB identity
+  ansible.builtin.set_fact:
+    printbox_controller: "{{ printbox_serial_controller.stdout | from_json }}"
+  when: not ansible_check_mode
+
+- name: Install the daemon runtime and polkit
+  ansible.builtin.apt:
+    name: [python3-dbus-next, python3-serial, python3-cups, polkitd]
+    state: present
+    install_recommends: false
+
+- name: Create dedicated daemon and serial groups
+  ansible.builtin.group:
+    name: "{{ item }}"
+    system: true
+  loop: [print-appliance, print-appliance-serial]
+
+- name: Create a locked, non-login daemon account with access to the controller
+  ansible.builtin.user:
+    name: print-appliance
+    group: print-appliance
+    groups: [print-appliance-serial]
+    append: false
+    shell: /usr/sbin/nologin
+    home: /var/lib/print-appliance
+    create_home: false
+    system: true
+    password_lock: true
+
+- name: Load the CDC ACM driver before management starts on future boots
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/print-appliance.conf
+    content: |
+      cdc_acm
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the controller's dedicated udev rule
+  ansible.builtin.template:
+    src: 65-print-appliance.rules.j2
+    dest: /etc/udev/rules.d/65-print-appliance.rules
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_serial_rule
+  when: not ansible_check_mode
+
+- name: Verify the rule before reloading udev
+  ansible.builtin.command: /usr/bin/udevadm verify /etc/udev/rules.d/65-print-appliance.rules
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Load the verified serial rule
+  ansible.builtin.command: /usr/bin/udevadm control --reload
+  changed_when: true
+  when: not ansible_check_mode and printbox_serial_rule.changed
+
+- name: Inspect whether the controller link already exists
+  ansible.builtin.stat:
+    path: /dev/print-appliance
+    follow: false
+  register: printbox_serial_link
+
+- name: Apply udev rules to the selected controller
+  ansible.builtin.command:
+    argv: [/usr/bin/udevadm, trigger, --action=change, --settle, "{{ printbox_controller.syspath }}"]
+  changed_when: true
+  when: not ansible_check_mode and (printbox_serial_rule.changed or not printbox_serial_link.stat.exists)
+
+- name: Verify the stable link, device permissions and daemon access
+  ansible.builtin.script:
+    cmd: >-
+      verify-controller.py verify {{ printbox_serial_usb_vendor | quote }} {{ printbox_serial_usb_product | quote }}
+      {{ printbox_serial_usb_serial | quote }} {{ printbox_serial_usb_interface | quote }}
+    executable: /usr/bin/python3
+  changed_when: false
+
+- name: Create the daemon configuration directory
+  ansible.builtin.file:
+    path: /etc/print-appliance
+    state: directory
+    owner: root
+    group: print-appliance
+    mode: "0750"
+
+- name: Install the daemon configuration
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/print-appliance/config.toml
+    owner: root
+    group: print-appliance
+    mode: "0640"
+  notify: Restart print-appliance
+  when: not ansible_check_mode
+
+- name: Install the daemon's NetworkManager polkit policy
+  ansible.builtin.template:
+    src: 10-print-appliance.rules.j2
+    dest: /etc/polkit-1/rules.d/10-print-appliance.rules
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode
+
+- name: Confirm that Debian ships each required NetworkManager action
+  ansible.builtin.command:
+    argv: [/usr/bin/pkaction, --action-id, "{{ item }}"]
+  changed_when: false
+  loop: "{{ printbox_allowed_nm_actions }}"
+  when: not ansible_check_mode
+
+- name: Verify allowed actions and representative denials for the service account
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/runuser
+      - -u
+      - print-appliance
+      - --
+      - /bin/sh
+      - -c
+      - 'exec /usr/bin/pkcheck --action-id "$1" --process "$$"'
+      - check-action
+      - "{{ item }}"
+    expand_argument_vars: false
+  register: printbox_polkit_check
+  changed_when: false
+  failed_when: printbox_polkit_check.rc != (0 if item in printbox_allowed_nm_actions else 1)
+  until: printbox_polkit_check.rc == (0 if item in printbox_allowed_nm_actions else 1)
+  retries: 4
+  delay: 1
+  loop: "{{ printbox_allowed_nm_actions + ['org.freedesktop.NetworkManager.enable-disable-wifi', 'org.freedesktop.login1.reboot'] }}"
+  when: not ansible_check_mode
+
+- name: Verify the daemon user can read Tailscale state through the local API
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, print-appliance, --, /usr/bin/tailscale, status, --json, '--peers=false']
+  changed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Install root-owned appliance source
+  ansible.builtin.import_tasks: source.yml
+
+- name: Install the management service
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../systemd/print-appliance.service"
+    dest: /etc/systemd/system/print-appliance.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_management_unit
+  notify: Restart print-appliance
+
+- name: Verify the management unit before activation
+  ansible.builtin.command: /usr/bin/systemd-analyze verify /etc/systemd/system/print-appliance.service
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable the management daemon independently of USB and network connectivity
+  ansible.builtin.systemd_service:
+    name: print-appliance.service
+    daemon_reload: "{{ printbox_management_unit.changed }}"
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Apply the daemon source, configuration and unit changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Report the systemd sandbox exposure assessment
+  ansible.builtin.command: /usr/bin/systemd-analyze security --no-pager print-appliance.service
+  changed_when: false
+  when: not ansible_check_mode

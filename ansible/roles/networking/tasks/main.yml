@@ -1,0 +1,92 @@
+---
+- name: Install NetworkManager and Wi-Fi inspection tools
+  ansible.builtin.apt:
+    name: [network-manager, iw, rfkill]
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+
+- name: Install firmware for common USB network chipsets
+  ansible.builtin.apt:
+    name: [firmware-realtek, firmware-mediatek, firmware-ath9k-htc]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+    policy_rc_d: 101
+  tags: [network-firmware]
+
+- name: Enable NetworkManager for boot
+  ansible.builtin.systemd_service:
+    name: NetworkManager.service
+    enabled: true
+
+- name: Disable Wi-Fi power saving by default for appliance radios
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/conf.d/60-printbox-wifi.conf
+    content: |
+      [connection]
+      wifi.powersave=2
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_nm_power_saving
+
+- name: Reload NetworkManager defaults without bouncing active links
+  ansible.builtin.command: /usr/bin/nmcli general reload conf
+  when:
+    - not ansible_check_mode
+    - not printbox_bootstrap_only | bool
+    - printbox_nm_power_saving.changed
+
+- name: Install saved profiles from the Wi-Fi vault
+  ansible.builtin.include_tasks:
+    file: wifi.yml
+    apply:
+      tags: [wifi]
+  when: printbox_wifi_profiles is defined
+
+- name: Inspect the configured Wi-Fi device and current owner
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/nmcli
+      - --terse
+      - --get-values
+      - GENERAL.TYPE,GENERAL.NM-MANAGED
+      - device
+      - show
+      - "{{ printbox_wifi_interface }}"
+  environment:
+    LC_ALL: C
+  register: printbox_nm_device
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not printbox_bootstrap_only | bool
+
+- name: Require NetworkManager to own the Wi-Fi device before full provisioning
+  ansible.builtin.assert:
+    that:
+      - printbox_nm_device.rc == 0
+      - printbox_nm_device.stdout_lines == ['wifi', 'yes']
+    fail_msg: Use the local console to resolve interface ownership and configure saved Wi-Fi profiles before full provisioning.
+  when: not printbox_bootstrap_only | bool
+
+- name: Configure wired recovery profiles
+  ansible.builtin.import_tasks: wired.yml
+  when: printbox_ssh_ethernet_interfaces | length > 0
+
+- name: Install the optional Bluetooth stack
+  ansible.builtin.apt:
+    name: bluez
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+  when: printbox_bluetooth_enabled | bool
+
+- name: Enable the optional Bluetooth service
+  ansible.builtin.systemd_service:
+    name: bluetooth.service
+    enabled: true
+    state: started
+  when: printbox_bluetooth_enabled | bool

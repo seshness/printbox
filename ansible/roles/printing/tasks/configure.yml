@@ -1,0 +1,142 @@
+---
+- name: Require the active appliance firewall before configuring the CUPS listener
+  ansible.builtin.command: /usr/bin/systemctl is-active printbox-firewall.service
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require an explicit supported printer configuration
+  ansible.builtin.assert:
+    that:
+      - printbox_printer_backend in ['auto', 'unmanaged', 'usb', 'ipp-usb']
+      - >-
+        (printbox_printer_backend in ['auto', 'unmanaged'] and not printbox_printer_uri and not printbox_printer_model) or
+        (printbox_printer_backend == 'usb' and printbox_printer_uri is match('^(?:usb://|hp:/usb/)[^\s@#]+$') and
+         printbox_printer_model is match('^[A-Za-z0-9][A-Za-z0-9_./:+-]*$') and
+         printbox_printer_model not in ['everywhere', 'raw']) or
+        (printbox_printer_backend == 'ipp-usb' and
+         printbox_printer_uri is match('^ipp://(?:localhost|127\.0\.0\.1|\[::1\]):[0-9]{5}/[^\s@#]+$') and
+         60000 <= printbox_ipp_usb_port | int <= 65535 and
+         printbox_printer_model == 'everywhere')
+      - printbox_printer_media is match('^[A-Za-z0-9_.-]*$')
+      - printbox_printer_backend != 'auto' or not printbox_printer_media
+      - printbox_cups_aliases | reject('match', '^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$') | list | length == 0
+    fail_msg: Use auto with no URI or model, or supply the discovered USB or loopback IPP-over-USB URI and its actual driver.
+  vars:
+    printbox_ipp_usb_port: >-
+      {{ printbox_printer_uri | regex_search(':[0-9]+/') | default('', true)
+         | regex_replace('[:/]', '') }}
+
+- name: Install CUPS and any explicitly selected printer drivers
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Isolate the explicit printer backend
+  ansible.builtin.import_tasks: disable-backends.yml
+  vars:
+    printbox_competing_printer_units: >-
+      {{ ['cups-browsed.service'] + (['ipp-usb.service'] if printbox_printer_backend in ['unmanaged', 'usb'] else []) }}
+  when: printbox_printer_backend != 'auto'
+
+- name: Configure the explicit IPP-over-USB backend
+  when: printbox_printer_backend == 'ipp-usb'
+  block:
+    - name: Install the IPP-over-USB package
+      ansible.builtin.apt:
+        name: ipp-usb
+        state: present
+        install_recommends: false
+        policy_rc_d: 101
+
+    - name: Restrict IPP-over-USB to loopback and disable discovery broadcasts
+      ansible.builtin.copy:
+        dest: /etc/ipp-usb/ipp-usb.conf
+        content: |
+          [network]
+          interface = loopback
+          dns-sd = disable
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify: Restart ipp-usb
+
+    - name: Allow ipp-usb to start with attached printer hardware
+      ansible.builtin.systemd_service:
+        name: ipp-usb.service
+        masked: false
+        state: started
+
+- name: Inspect the existing CUPS configuration
+  ansible.builtin.stat:
+    path: /etc/cups/cupsd.conf
+  register: printbox_cups_config_file
+
+- name: Install the CUPS configuration validator
+  ansible.builtin.copy:
+    src: check-cups-config
+    dest: /usr/local/sbin/printbox-check-cups-config
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Read and merge with the packaged CUPS configuration
+  when: printbox_cups_config_file.stat.exists
+  block:
+    - name: Read the current active CUPS configuration
+      ansible.builtin.slurp:
+        path: /etc/cups/cupsd.conf
+      register: printbox_cups_current
+
+    - name: Set print access and retention while preserving CUPS policies and the Unix socket
+      ansible.builtin.copy:
+        dest: /etc/cups/cupsd.conf
+        content: >-
+          {{ printbox_cups_current.content | b64decode |
+             printbox_cups_config([inventory_hostname] + printbox_cups_aliases
+             + ([ansible_host] if ansible_host | default('') is match('^[A-Za-z0-9][A-Za-z0-9.-]*\.ts\.net$') else []),
+             printbox_ipp_ipv6 | bool) }}
+        owner: root
+        group: lp
+        mode: "0640"
+        backup: true
+        validate: /usr/local/sbin/printbox-check-cups-config %s
+      notify: Restart CUPS
+
+- name: Create CUPS unit drop-in directories
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [cups.service, cups.socket]
+
+- name: Make CUPS start only after the firewall is active
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../systemd/require-printbox-firewall.conf"
+    dest: "/etc/systemd/system/{{ item }}.d/10-printbox-firewall.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [cups.service, cups.socket]
+  register: printbox_cups_dependencies
+  when: not ansible_check_mode
+
+- name: Validate the active CUPS configuration before enabling services
+  ansible.builtin.command: /usr/sbin/cupsd -t
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable CUPS even when no printer is attached
+  ansible.builtin.systemd_service:
+    name: cups.service
+    enabled: true
+    state: started
+    daemon_reload: "{{ printbox_cups_dependencies.changed }}"
+  when: not ansible_check_mode
+
+- name: Activate validated CUPS and IPP-over-USB changes before configuring the queue
+  ansible.builtin.meta: flush_handlers
+
+- name: Configure letters only with an explicit verified backend
+  ansible.builtin.import_tasks: queue.yml
+  when: printbox_printer_backend in ['usb', 'ipp-usb']

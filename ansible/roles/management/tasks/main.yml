@@ -1,0 +1,24 @@
+---
+- name: Install and verify the optional management plane
+  ansible.builtin.import_tasks: enable.yml
+  when: printbox_management_enabled | bool
+
+- name: Disable previously provisioned optional management
+  when: not printbox_management_enabled | bool
+  block:
+    - name: Inspect the local print-appliance unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/print-appliance.service
+      register: printbox_inactive_management_unit
+
+    - name: Stop and disable the daemon without discarding transaction state
+      ansible.builtin.systemd_service:
+        name: print-appliance.service
+        enabled: false
+        state: stopped
+      when: printbox_inactive_management_unit.stat.exists
+
+    - name: Remove the daemon's NetworkManager grants
+      ansible.builtin.file:
+        path: /etc/polkit-1/rules.d/10-print-appliance.rules
+        state: absent

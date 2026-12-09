@@ -1,0 +1,53 @@
+---
+- name: Check whether the old automatic printer timer is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/printbox-auto-printer.timer
+  register: printbox_auto_printer_timer
+
+- name: Stop and disable the old automatic printer timer
+  ansible.builtin.systemd_service:
+    name: printbox-auto-printer.timer
+    enabled: false
+    state: stopped
+  when: printbox_auto_printer_timer.stat.exists and not ansible_check_mode
+
+- name: Check whether the automatic printer service is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/printbox-auto-printer.service
+  register: printbox_auto_printer_service
+
+- name: Stop the automatic printer service during migration or a switch to manual printing
+  ansible.builtin.systemd_service:
+    name: printbox-auto-printer.service
+    enabled: false
+    state: stopped
+  when:
+    - not ansible_check_mode
+    - printbox_auto_printer_service.stat.exists
+    - printbox_printer_backend != 'auto' or printbox_auto_printer_timer.stat.exists
+
+- name: Remove the old automatic printer timer
+  ansible.builtin.file:
+    path: /etc/systemd/system/printbox-auto-printer.timer
+    state: absent
+  register: printbox_auto_printer_timer_removed
+
+- name: Remove the automatic printer service in manual mode
+  ansible.builtin.file:
+    path: /etc/systemd/system/printbox-auto-printer.service
+    state: absent
+  register: printbox_auto_printer_service_removed
+  when: printbox_printer_backend != 'auto'
+
+- name: Reload systemd after removing automatic printer units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not ansible_check_mode
+    - printbox_auto_printer_timer_removed.changed or printbox_auto_printer_service_removed.changed
+
+- name: Return queue ownership to the explicit configuration
+  ansible.builtin.file:
+    path: /var/lib/printbox-auto-printer/target.json
+    state: absent
+  when: printbox_printer_backend in ['usb', 'ipp-usb']

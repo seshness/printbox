@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# Debian's AppArmor profile allows cupsd to read configuration under /etc/cups.
+candidate=$(/usr/bin/mktemp /etc/cups/.printbox-cupsd-check.XXXXXX)
+trap '/usr/bin/rm -f -- "$candidate"' EXIT
+/usr/bin/cp -- "$1" "$candidate"
+/usr/sbin/cupsd -t -c "$candidate"

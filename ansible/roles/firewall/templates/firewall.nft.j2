@@ -1,0 +1,35 @@
+# Replace only the table owned by Printbox, in one nftables transaction.
+add table inet printbox
+delete table inet printbox
+
+table inet printbox {
+    chain input {
+        type filter hook input priority -10; policy drop;
+
+        iifname "lo" accept
+        iifname "tailscale0" tcp dport 22 accept
+{% if printbox_ssh_ethernet_interfaces | length %}
+        iifname { {{ printbox_ssh_ethernet_interfaces | map('to_json') | join(', ') }} } tcp dport 22 accept
+{% endif %}
+{% if not printbox_firewall_recovery | bool %}
+        iifname "tailscale0" ip saddr 100.64.0.0/10 tcp dport 631 accept
+{% if printbox_ipp_ipv6 | bool %}
+        iifname "tailscale0" ip6 saddr fd7a:115c:a1e0::/48 tcp dport 631 accept
+{% endif %}
+{% endif %}
+        # Do this before accepting established traffic, including preexisting LAN sessions.
+        tcp dport { 22, 631 } drop
+
+        ct state invalid drop
+        ct state established,related accept
+        ip protocol icmp accept
+        meta l4proto ipv6-icmp accept
+        udp sport 67 udp dport 68 accept
+        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+        udp dport {{ printbox_tailscale_udp_port }} accept
+    }
+
+    chain forward {
+        type filter hook forward priority -10; policy drop;
+    }
+}

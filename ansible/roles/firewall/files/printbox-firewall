@@ -1,0 +1,233 @@
+#!/usr/bin/python3
+"""Stage, verify and commit the appliance's own nftables table."""
+
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+CONFIG = Path("/etc/printbox-firewall")
+COMMITTED = CONFIG / "rules.nft"
+LAST_GOOD = CONFIG / "rules.last-good.nft"
+RECOVERY = CONFIG / "recovery.nft"
+CANDIDATE = CONFIG / "candidate.nft"
+RECOVERY_CANDIDATE = CONFIG / "recovery-candidate.nft"
+RUNTIME = Path("/run/printbox-firewall")
+PENDING = RUNTIME / "pending.json"
+REPLACE = "add table inet printbox\ndelete table inet printbox\n"
+TABLE_START = "table inet printbox {\n"
+ROLLBACK_SECONDS = 120
+TAILNET = tuple(map(ipaddress.ip_network, ("100.64.0.0/10", "fd7a:115c:a1e0::/48")))
+
+
+def run(*args, data=None):
+    return subprocess.run(
+        args, input=data, text=True, stdout=subprocess.PIPE, check=True,
+    ).stdout
+
+
+def preflight(connection):
+    client, _client_port, server, server_port = connection.split()
+    addresses = [ipaddress.ip_address(value) for value in (client, server)]
+    if server_port != "22" or not all(
+        any(address in network for network in TAILNET) for address in addresses
+    ):
+        raise ValueError("SSH must use native tailnet addresses and destination port 22")
+    interfaces = json.loads(run("/usr/sbin/ip", "-j", "address", "show", "dev", "tailscale0"))
+    assigned = {
+        ipaddress.ip_address(address["local"])
+        for interface in interfaces for address in interface["addr_info"]
+    }
+    route = json.loads(run("/usr/sbin/ip", "-j", "route", "get", client, "from", server))
+    if addresses[1] not in assigned or not route or route[0].get("dev") != "tailscale0":
+        raise ValueError("The SSH session's local address and return route must use tailscale0")
+
+
+def table():
+    tables = json.loads(run("/usr/sbin/nft", "-j", "list", "tables"))
+    if any(
+        entry.get("table", {}).get("family") == "inet"
+        and entry["table"]["name"] == "printbox" for entry in tables["nftables"]
+    ):
+        return run("/usr/sbin/nft", "-s", "list", "table", "inet", "printbox")
+    return ""
+
+
+def write_atomic(path, contents):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(contents)
+            file.flush()
+            os.fsync(file.fileno())
+            temporary.replace(path)
+            sync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def saved_rules(path):
+    header, _, body = path.read_text().partition("\n")
+    if body.startswith("# sha256 "):
+        checksum, _, body = body.partition("\n")
+        if checksum != "# sha256 " + hashlib.sha256(body.encode()).hexdigest():
+            raise ValueError("firewall rules checksum mismatch")
+    elif path != COMMITTED or not header.startswith("# "):
+        raise ValueError("firewall rules checksum missing")
+    if not body.startswith(TABLE_START):
+        raise ValueError("missing Printbox firewall table")
+    return header, body
+
+
+def encode_rules(header, body):
+    return f"{header}\n# sha256 {hashlib.sha256(body.encode()).hexdigest()}\n{body}"
+
+
+def recovery_rules():
+    candidate = RECOVERY_CANDIDATE.read_text()
+    _, start, rest = candidate.partition(TABLE_START)
+    if not start:
+        raise ValueError("missing Printbox recovery table")
+    body = start + rest
+    run("/usr/sbin/nft", "-c", "-f", "-", data=REPLACE + body)
+    return encode_rules("# Printbox recovery rules", body)
+
+
+def save_if_changed(path, contents):
+    if not path.exists() or path.read_bytes() != contents.encode():
+        write_atomic(path, contents)
+
+
+def apply():
+    if PENDING.exists():
+        raise ValueError("A firewall change is awaiting confirmation or timed rollback")
+    candidate = CANDIDATE.read_text()
+    recovery = recovery_rules()
+    previous = table()
+    digest = hashlib.sha256(candidate.encode()).hexdigest()
+    if previous and COMMITTED.exists():
+        try:
+            header, committed = saved_rules(COMMITTED)
+        except (OSError, ValueError):
+            header, committed = "", ""
+        if header.startswith(f"# {digest} ") and committed == previous:
+            contents = encode_rules(header, committed)
+            save_if_changed(COMMITTED, contents)
+            save_if_changed(LAST_GOOD, contents)
+            save_if_changed(RECOVERY, recovery)
+            print("unchanged")
+            return
+
+    run("/usr/sbin/nft", "-c", "-f", "-", data=candidate)
+    token = secrets.token_hex(8)
+    pending = {
+        "token": token,
+        "previous": previous,
+        "digest": digest,
+        "recovery": recovery,
+        "deadline": time.monotonic() + ROLLBACK_SECONDS,
+    }
+    write_atomic(PENDING, json.dumps(pending))
+    try:
+        run(
+            "/usr/bin/systemd-run", "--quiet", "--collect",
+            f"--unit=printbox-firewall-rollback-{token}", f"--on-active={ROLLBACK_SECONDS}s",
+            "--timer-property=AccuracySec=1s",
+            "/usr/local/sbin/printbox-firewall", "rollback", token,
+        )
+    except subprocess.CalledProcessError:
+        PENDING.unlink()
+        raise
+
+    run("/usr/sbin/nft", "-f", "-", data=candidate)
+    pending["applied"] = table()
+    if not pending["applied"]:
+        raise ValueError("The appliance table disappeared before confirmation")
+    write_atomic(PENDING, json.dumps(pending))
+    print(token)
+
+
+def finish(action, token):
+    pending = json.loads(PENDING.read_text()) if PENDING.exists() else {}
+    if pending.get("token") != token:
+        if action == "rollback":
+            return
+        raise ValueError("The requested firewall change is no longer pending")
+
+    if action == "commit":
+        if time.monotonic() >= pending["deadline"] or table() != pending["applied"]:
+            raise ValueError("The firewall confirmation expired or the live rules changed")
+        contents = encode_rules(f"# {pending['digest']} {token}", pending["applied"])
+        # Once a new policy is committed, earlier fallbacks may allow a retired interface.
+        for path in (LAST_GOOD, RECOVERY):
+            path.unlink(missing_ok=True)
+        sync_directory(CONFIG)
+        write_atomic(COMMITTED, contents)
+        write_atomic(LAST_GOOD, contents)
+        if "recovery" in pending:
+            write_atomic(RECOVERY, pending["recovery"])
+    else:
+        try:
+            header, _ = saved_rules(COMMITTED)
+        except (OSError, ValueError):
+            header = ""
+        if header != f"# {pending['digest']} {token}":
+            run("/usr/sbin/nft", "-f", "-", data=REPLACE + pending["previous"])
+    PENDING.unlink()
+
+
+def load():
+    if PENDING.exists():
+        raise ValueError("A firewall change is still pending")
+    for path in (COMMITTED, LAST_GOOD, RECOVERY):
+        try:
+            _, rules = saved_rules(path)
+            run("/usr/sbin/nft", "-f", "-", data=REPLACE + rules)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"Cannot load {path.name}: {error}", file=sys.stderr)
+            continue
+        if path != COMMITTED:
+            print(f"Loaded fallback firewall from {path.name}", file=sys.stderr)
+        return
+    raise ValueError("No usable Printbox firewall ruleset")
+
+
+def main():
+    action, *args = sys.argv[1:]
+    if action == "preflight":
+        preflight(*args)
+        return
+
+    RUNTIME.mkdir(mode=0o700, exist_ok=True)
+    with (RUNTIME / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == "apply":
+            apply()
+        elif action in {"commit", "rollback"}:
+            finish(action, *args)
+        elif action == "load":
+            load()
+        else:
+            raise ValueError(f"Unknown action: {action}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

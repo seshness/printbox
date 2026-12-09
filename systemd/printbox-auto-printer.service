@@ -1,0 +1,20 @@
+[Unit]
+Description=Monitor USB printers for the Printbox queue
+Wants=cups.service
+After=cups.service systemd-udevd.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/printbox/monitor_printer.py
+Restart=on-failure
+RestartSec=5s
+StateDirectory=printbox-auto-printer
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

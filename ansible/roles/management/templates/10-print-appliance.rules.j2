@@ -1,0 +1,14 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "print-appliance") {
+        return polkit.Result.NOT_HANDLED;
+    }
+
+    switch (action.id) {
+{% for action in printbox_allowed_nm_actions %}
+    case {{ action | to_json }}:
+{% endfor %}
+        return polkit.Result.YES;
+    default:
+        return polkit.Result.NO;
+    }
+});

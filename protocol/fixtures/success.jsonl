@@ -1,0 +1,10 @@
+{"v":1,"type":"hello","role":"controller","firmware":"1.0.0","boot_id":"esp-test"}
+{"v":1,"type":"hello","role":"host","software":"1.0.0","boot_id":"host-test"}
+{"v":1,"type":"status","seq":1,"wifi":{"state":"ip_ready","ssid":"Example-Home","signal":82},"internet":"unknown","tailscale":{"state":"running","peer":"unknown"},"printer":{"state":"idle","queue_depth":0},"provisioning":"closed","setup_hint":false}
+{"v":1,"type":"setup_open","id":"open-1","session":"test-session","source":"physical_button"}
+{"v":1,"type":"scan_request","id":"scan-1","session":"test-session"}
+{"v":1,"type":"scan_result","id":"scan-1","networks":[{"ssid":"Example-Home","security":"wpa2-personal","signal":82}]}
+{"v":1,"type":"credentials_submit","id":"wifi-1","session":"test-session","ssid":"Example-Home","password":"PLACEHOLDER_ONLY","security":"wpa2-personal","hidden":false}
+{"v":1,"type":"status","seq":2,"wifi":{"state":"activating","ssid":"Example-Home"},"internet":"unknown","tailscale":{"state":"running","peer":"unknown"},"printer":{"state":"idle","queue_depth":0},"provisioning":"validating","setup_hint":false}
+{"v":1,"type":"credentials_result","id":"wifi-1","result":"accepted","internet":"unknown"}
+{"v":1,"type":"setup_close","session":"test-session","reason":"success"}

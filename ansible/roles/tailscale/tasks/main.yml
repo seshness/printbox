@@ -1,0 +1,55 @@
+---
+- name: Install the Tailscale Debian repository key
+  ansible.builtin.get_url:
+    url: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_tailscale_key
+
+- name: Configure the signed Tailscale Trixie repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/tailscale.list
+    content: |
+      deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian trixie main
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_tailscale_source
+
+- name: Install Tailscale without restarting an existing connection
+  ansible.builtin.apt:
+    name: "{{ printbox_tailscale_package }}"
+    update_cache: true
+    cache_valid_time: "{{ 0 if printbox_tailscale_key.changed or printbox_tailscale_source.changed else 3600 }}"
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+
+- name: Enable the Tailscale daemon
+  ansible.builtin.systemd_service:
+    name: tailscaled.service
+    enabled: true
+    state: started
+
+- name: Require ordinary SSH and an appliance without Tailscale proxying or route advertisements
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import json
+        import subprocess
+        import sys
+
+        def tailscale(*args):
+            return subprocess.check_output(("/usr/bin/tailscale", *args), text=True)
+
+        prefs = json.loads(tailscale("debug", "prefs"))
+        serve = json.loads(tailscale("serve", "status", "--json").strip() or "{}")
+        if prefs.get("RunSSH") or prefs.get("AdvertiseRoutes") or serve:
+            sys.exit("Disable Tailscale SSH, route advertisements, Serve and Funnel before full provisioning.")
+  changed_when: false
+  check_mode: false
+  when: not printbox_bootstrap_only | bool

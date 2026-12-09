@@ -1,0 +1,19 @@
+---
+- name: Stage CUPS packages during bootstrap without starting them
+  ansible.builtin.import_tasks: packages.yml
+  when: printbox_bootstrap_only | bool
+
+- name: Stop automatic queue setup before applying an explicit printer mode
+  ansible.builtin.import_tasks: stop-auto.yml
+  when: not printbox_bootstrap_only | bool and printbox_printer_backend != 'auto'
+  tags: [printing-listener]
+
+- name: Configure printing after the tailnet firewall is active
+  ansible.builtin.import_tasks: configure.yml
+  when: not printbox_bootstrap_only | bool
+  tags: [printing-listener]
+
+- name: Configure automatic USB printer setup
+  ansible.builtin.import_tasks: auto.yml
+  when: not printbox_bootstrap_only | bool and printbox_printer_backend == 'auto'
+  tags: [printing-auto]

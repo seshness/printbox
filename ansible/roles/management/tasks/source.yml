@@ -1,0 +1,75 @@
+---
+- name: Locate the appliance Python source on the controller
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/../daemon/appliance"
+    patterns: "*.py"
+    file_type: file
+    recurse: true
+    get_checksum: true
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+  register: printbox_source
+
+- name: Require the application entry point before staging a release
+  ansible.builtin.assert:
+    that: printbox_source.files | map(attribute='path') | map('basename') | list is superset(['__init__.py', 'main.py'])
+
+- name: Calculate the source revision
+  ansible.builtin.set_fact:
+    printbox_source_revision: >-
+      {{ (
+          (printbox_source.files | sort(attribute='path') | map(attribute='path')
+            | map('relpath', playbook_dir + '/../daemon/appliance') | list)
+          + (printbox_source.files | sort(attribute='path') | map(attribute='checksum') | list)
+         ) | to_json | hash('sha256') }}
+
+- name: Create root-owned source directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /opt/print-appliance
+    - /opt/print-appliance/releases
+    - "/opt/print-appliance/releases/{{ printbox_source_revision }}"
+
+- name: Stage and select the complete source tree
+  when: not ansible_check_mode
+  block:
+    - name: Create package subdirectories for the staged revision
+      ansible.builtin.file:
+        path: "/opt/print-appliance/releases/{{ printbox_source_revision }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: >-
+        {{ printbox_source.files | map(attribute='path') | map('dirname')
+           | map('relpath', playbook_dir + '/../daemon/appliance') | unique | reject('equalto', '.') | list }}
+
+    - name: Populate the staged source revision
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: >-
+          /opt/print-appliance/releases/{{ printbox_source_revision }}/{{
+            item.path | relpath(playbook_dir + '/../daemon/appliance') }}
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ printbox_source.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Switch the appliance package to the staged revision
+      ansible.builtin.file:
+        src: "/opt/print-appliance/releases/{{ printbox_source_revision }}"
+        dest: /opt/print-appliance/appliance
+        state: link
+        owner: root
+        group: root
+        follow: false
+      notify: Restart print-appliance

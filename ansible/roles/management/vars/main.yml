@@ -1,0 +1,6 @@
+---
+printbox_allowed_nm_actions:
+  - org.freedesktop.NetworkManager.wifi.scan
+  - org.freedesktop.NetworkManager.network-control
+  - org.freedesktop.NetworkManager.settings.modify.system
+  - org.freedesktop.NetworkManager.checkpoint-rollback

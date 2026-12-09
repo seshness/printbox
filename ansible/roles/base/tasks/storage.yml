@@ -1,0 +1,52 @@
+---
+- name: Install the compressed RAM swap generator
+  ansible.builtin.apt:
+    name: systemd-zram-generator
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+  register: printbox_zram_package
+
+- name: Create the systemd configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/systemd/journald.conf.d
+    - /etc/systemd/zram-generator.conf.d
+
+- name: Store the bounded system journal in RAM
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/60-printbox-storage.conf
+    content: |
+      [Journal]
+      Storage=volatile
+      RuntimeMaxUse=64M
+      RuntimeMaxFileSize=8M
+      ForwardToSyslog=no
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart systemd-journald
+
+- name: Prefer compressed swap in RAM before the Debian disk swap
+  ansible.builtin.copy:
+    dest: /etc/systemd/zram-generator.conf.d/60-printbox.conf
+    content: |
+      [zram0]
+      zram-size = min(ram / 4, 1024)
+      swap-priority = 100
+    owner: root
+    group: root
+    mode: "0644"
+  register: printbox_zram_config
+
+- name: Start the generated RAM swap unit
+  ansible.builtin.systemd_service:
+    name: dev-zram0.swap
+    daemon_reload: "{{ printbox_zram_package.changed or printbox_zram_config.changed }}"
+    state: started
+  when: not ansible_check_mode

@@ -1,0 +1,98 @@
+---
+- name: Validate private Wi-Fi entries and render the NetworkManager profiles
+  block:
+    - name: Render validated keyfiles in memory
+      ansible.builtin.set_fact:
+        printbox_vault_wifi_files: >-
+          {{ printbox_wifi_profiles | printbox_wifi_keyfiles(inventory_hostname) }}
+      no_log: true
+  rescue:
+    - name: Report invalid vault input without revealing its contents
+      ansible.builtin.fail:
+        msg: >-
+          Invalid printbox_wifi_profiles. Check the list, unique IDs, SSIDs, passwords,
+          WPA Personal security modes, integer priorities and optional hidden flags.
+
+- name: Provision a nonempty set of private profiles
+  when: printbox_vault_wifi_files | length > 0
+  block:
+    - name: Check if NetworkManager is already running
+      ansible.builtin.command:
+        argv: [/usr/bin/systemctl, show, --property=ActiveState, --value, NetworkManager.service]
+      register: printbox_wifi_nm_service
+      changed_when: false
+      check_mode: false
+
+    - name: List active connection UUIDs before touching keyfiles
+      ansible.builtin.command:
+        argv: [/usr/bin/nmcli, --terse, --fields, UUID, connection, show, --active]
+      register: printbox_wifi_active
+      when: printbox_wifi_nm_service.stdout == 'active'
+      changed_when: false
+      check_mode: false
+
+    - name: Inspect any vault-managed profile that is already active
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      loop: "{{ printbox_vault_wifi_files }}"
+      when: item.uuid in (printbox_wifi_active.stdout_lines | default([]))
+      register: printbox_wifi_active_files
+      no_log: true
+
+    - name: Keep active profiles available while adding candidates
+      block:
+        - name: Verify that existing active profiles match the vault
+          ansible.builtin.assert:
+            that: item.stat.checksum | default('') == (item.item.content | hash('sha256'))
+          loop: "{{ printbox_wifi_active_files.results | selectattr('stat', 'defined') | list }}"
+          no_log: true
+      rescue:
+        - name: Report a requested active profile change
+          ansible.builtin.fail:
+            msg: An active managed Wi-Fi profile differs. Give the updated profile a new ID so the working profile stays available.
+
+    - name: Validate all private profiles with NetworkManager before writing
+      block:
+        - name: Parse candidate keyfiles offline
+          ansible.builtin.command:
+            argv: [/usr/bin/nmcli, --offline, connection, modify, connection.autoconnect, "yes"]
+            stdin: "{{ item.content }}"
+            stdin_add_newline: false
+          loop: "{{ printbox_vault_wifi_files }}"
+          no_log: true
+          changed_when: false
+          when: not ansible_check_mode
+      rescue:
+        - name: Report that NetworkManager rejected a profile
+          ansible.builtin.fail:
+            msg: NetworkManager rejected a Wi-Fi profile. Check the security mode, password and SSID.
+
+    - name: Install persistent root-only NetworkManager profiles
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ printbox_vault_wifi_files }}"
+      no_log: true
+      diff: false
+
+    - name: Load saved profiles without forcing reassociation
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/bin/nmcli', 'connection', 'load'] +
+             (printbox_vault_wifi_files | rejectattr('uuid', 'in', printbox_wifi_active.stdout_lines | default([]))
+              | map(attribute='path') | list) }}
+      changed_when: false
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - printbox_wifi_nm_service.stdout == 'active'
+        - >-
+          printbox_vault_wifi_files
+          | rejectattr('uuid', 'in', printbox_wifi_active.stdout_lines | default([]))
+          | list | length > 0

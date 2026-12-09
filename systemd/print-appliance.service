@@ -1,0 +1,44 @@
+[Unit]
+Description=Printbox appliance management daemon
+Wants=systemd-modules-load.service NetworkManager.service cups.service tailscaled.service
+After=systemd-modules-load.service NetworkManager.service cups.service tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=print-appliance
+Group=print-appliance
+SupplementaryGroups=print-appliance-serial
+WorkingDirectory=/opt/print-appliance
+ExecStart=/usr/bin/python3 -m appliance.main --config /etc/print-appliance/config.toml
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=5s
+NotifyAccess=main
+WatchdogSec=30s
+WatchdogSignal=SIGKILL
+StateDirectory=print-appliance
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+# A fixed minor would stop serial reconnection when the controller re-enumerates.
+# The udev group restricts which ACM node the service user can open.
+DeviceAllow=char-ttyACM rw
+
+[Install]
+WantedBy=multi-user.target

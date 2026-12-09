@@ -1,0 +1,131 @@
+---
+- name: Read the SSH configuration directory
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d
+  register: printbox_sshd_directory
+
+- name: Install the SSH access policy and check the effective configuration
+  when: printbox_sshd_directory.stat.isdir | default(false)
+  vars:
+    printbox_ssh_endpoints: "{{ printbox_ssh_connection.stdout.split() }}"
+    printbox_sshd_required:
+      - pubkeyauthentication yes
+      - authenticationmethods any
+      - passwordauthentication yes
+      - kbdinteractiveauthentication no
+      - permitemptypasswords no
+      - permitrootlogin no
+      - usepam yes
+  block:
+    - name: Stage validated OpenSSH key and password settings
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-printbox.conf
+        content: |
+          PubkeyAuthentication yes
+          AuthenticationMethods any
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          PermitEmptyPasswords no
+          PermitRootLogin no
+          UsePAM yes
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: /usr/sbin/sshd -t -f %s
+      register: printbox_sshd_policy
+
+    - name: Verify the merged OpenSSH authentication settings
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: printbox_sshd_effective
+      changed_when: false
+      failed_when: >-
+        printbox_sshd_effective.rc != 0 or
+        printbox_sshd_required | difference(printbox_sshd_effective.stdout_lines | map('lower') | list) | length > 0
+      when: not ansible_check_mode
+
+    - name: Resolve the SSH client hostname when the server uses DNS for Match rules
+      ansible.builtin.command:
+        argv: [/usr/bin/getent, hosts, "{{ printbox_ssh_endpoints[0] }}"]
+      register: printbox_ssh_client_name
+      changed_when: false
+      failed_when: printbox_ssh_client_name.rc not in [0, 2]
+      when: not ansible_check_mode and 'usedns yes' in (printbox_sshd_effective.stdout_lines | map('lower') | list)
+
+    - name: Verify effective access for the administrator and root on the actual tailnet path
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - "user={{ item.0 }},host={{ item.1 }},addr={{ printbox_ssh_endpoints[0] }},laddr={{ printbox_ssh_endpoints[2] }},lport=22"
+      vars:
+        printbox_ssh_client_hosts: >-
+          {{ ([printbox_ssh_endpoints[0]] + (printbox_ssh_client_name.stdout | default('')).split()[1:2])
+             | unique | list }}
+      register: printbox_sshd_tailnet
+      changed_when: false
+      failed_when: >-
+        printbox_sshd_tailnet.rc != 0 or
+        printbox_sshd_required | difference(printbox_sshd_tailnet.stdout_lines | map('lower') | list) | length > 0
+      loop: >-
+        {{ [] if ansible_check_mode or printbox_bootstrap_only | bool else
+           ([printbox_login_user.stdout, 'root'] | product(printbox_ssh_client_hosts) | list) }}
+      when: not ansible_check_mode
+
+    - name: Reload OpenSSH after validation
+      ansible.builtin.systemd_service:
+        name: ssh.service
+        state: reloaded
+      when: printbox_sshd_policy.changed and not ansible_check_mode
+
+  rescue:
+    - name: Restore the previous SSH drop-in
+      ansible.builtin.copy:
+        src: "{{ printbox_sshd_policy.backup_file }}"
+        dest: /etc/ssh/sshd_config.d/00-printbox.conf
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+      when: printbox_sshd_policy.backup_file is defined
+
+    - name: Remove a new SSH drop-in that failed validation
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-printbox.conf
+        state: absent
+      when: printbox_sshd_policy.changed | default(false) and printbox_sshd_policy.backup_file is not defined
+
+    - name: Stop provisioning after an OpenSSH validation failure
+      ansible.builtin.fail:
+        msg: The merged SSH configuration did not pass validation. Review the server configuration from the console.
+
+- name: Require Debian's OpenSSH drop-in directory
+  ansible.builtin.assert:
+    that: printbox_sshd_directory.stat.isdir | default(false)
+  when: not ansible_check_mode
+
+- name: Ensure local OpenSSH unit drop-in directories exist
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [ssh.service, ssh.socket]
+
+- name: Require the firewall before OpenSSH starts on later boots
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../systemd/require-printbox-firewall.conf"
+    dest: "/etc/systemd/system/{{ item }}.d/10-printbox-firewall.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [ssh.service, ssh.socket]
+  register: printbox_ssh_dependencies
+  when: not ansible_check_mode
+
+- name: Load the OpenSSH firewall dependencies
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and printbox_ssh_dependencies.changed

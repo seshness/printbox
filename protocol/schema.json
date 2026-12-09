@@ -1,0 +1,482 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Printbox USB controller protocol v1",
+  "description": "One UTF-8 JSON object per LF-terminated frame, maximum 4096 bytes before LF.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/controller_hello"
+    },
+    {
+      "$ref": "#/$defs/host_hello"
+    },
+    {
+      "$ref": "#/$defs/status"
+    },
+    {
+      "$ref": "#/$defs/setup_open"
+    },
+    {
+      "$ref": "#/$defs/scan_request"
+    },
+    {
+      "$ref": "#/$defs/scan_result"
+    },
+    {
+      "$ref": "#/$defs/credentials_submit"
+    },
+    {
+      "$ref": "#/$defs/credentials_result"
+    },
+    {
+      "$ref": "#/$defs/setup_close"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._+-]{1,64}$"
+    },
+    "ssid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]+$",
+      "description": "Must encode to 1\u201332 bytes of printable UTF-8."
+    },
+    "security": {
+      "enum": [
+        "wpa2-personal",
+        "wpa3-personal"
+      ]
+    },
+    "internet": {
+      "enum": [
+        "unknown",
+        "reachable",
+        "degraded"
+      ]
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "ssid": {
+          "$ref": "#/$defs/ssid"
+        },
+        "security": {
+          "enum": [
+            "wpa2-personal",
+            "wpa3-personal",
+            "open",
+            "enterprise",
+            "unsupported"
+          ]
+        },
+        "signal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "ssid",
+        "security",
+        "signal"
+      ],
+      "additionalProperties": false
+    },
+    "wifi": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "unknown",
+            "disconnected",
+            "activating",
+            "associated",
+            "ip_ready"
+          ]
+        },
+        "ssid": {
+          "$ref": "#/$defs/ssid"
+        },
+        "signal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "rssi_dbm": {
+          "type": "integer",
+          "minimum": -127,
+          "maximum": 0
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "tailscale": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "unknown",
+            "stopped",
+            "starting",
+            "needs_authentication",
+            "running"
+          ]
+        },
+        "peer": {
+          "enum": [
+            "unknown",
+            "reachable"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "peer"
+      ],
+      "additionalProperties": false
+    },
+    "printer": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "unknown",
+            "idle",
+            "processing",
+            "stopped",
+            "attention"
+          ]
+        },
+        "queue_depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "controller_hello": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "role": {
+          "const": "controller"
+        },
+        "firmware": {
+          "$ref": "#/$defs/version"
+        },
+        "boot_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "role",
+        "firmware",
+        "boot_id"
+      ],
+      "additionalProperties": false
+    },
+    "host_hello": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "role": {
+          "const": "host"
+        },
+        "software": {
+          "$ref": "#/$defs/version"
+        },
+        "boot_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "role",
+        "software",
+        "boot_id"
+      ],
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "status"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "wifi": {
+          "$ref": "#/$defs/wifi"
+        },
+        "internet": {
+          "$ref": "#/$defs/internet"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/tailscale"
+        },
+        "printer": {
+          "$ref": "#/$defs/printer"
+        },
+        "provisioning": {
+          "enum": [
+            "closed",
+            "open",
+            "validating",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "setup_hint": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "seq",
+        "wifi",
+        "internet",
+        "tailscale",
+        "printer",
+        "provisioning"
+      ],
+      "additionalProperties": false
+    },
+    "setup_open": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "setup_open"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "const": "physical_button"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "session",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "scan_request": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "scan_request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "session"
+      ],
+      "additionalProperties": false
+    },
+    "scan_result": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "scan_result"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "networks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/network"
+          },
+          "maxItems": 24
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "networks"
+      ],
+      "additionalProperties": false
+    },
+    "credentials_submit": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "credentials_submit"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "ssid": {
+          "$ref": "#/$defs/ssid"
+        },
+        "password": {
+          "type": "string",
+          "pattern": "^(?:[ -~]{8,63}|[A-Fa-f0-9]{64})$"
+        },
+        "security": {
+          "$ref": "#/$defs/security"
+        },
+        "hidden": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "session",
+        "ssid",
+        "password",
+        "security",
+        "hidden"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "security": {
+                "const": "wpa3-personal"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "password": {
+                "type": "string",
+                "pattern": "^[ -~]{8,63}$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "credentials_result": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "credentials_result"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "result": {
+          "enum": [
+            "accepted",
+            "rejected"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/id"
+        },
+        "internet": {
+          "$ref": "#/$defs/internet"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "setup_close": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "setup_close"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "reason": {
+          "enum": [
+            "success",
+            "cancelled",
+            "timeout",
+            "host_stale",
+            "expired",
+            "user_cancelled"
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "session",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

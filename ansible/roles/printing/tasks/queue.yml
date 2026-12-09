@@ -1,0 +1,15 @@
+---
+- name: Install Python bindings for queue inspection
+  ansible.builtin.apt:
+    name: python3-cups
+    state: present
+    install_recommends: false
+
+- name: Inspect and reconcile the letters queue through the local CUPS socket
+  ansible.builtin.script:
+    cmd: >-
+      configure-queue.py {{ printbox_printer_uri | quote }}
+      {{ printbox_printer_model | quote }} {{ printbox_printer_media | quote }}
+    executable: /usr/bin/python3
+  register: printbox_queue
+  changed_when: (printbox_queue.stdout_lines | last | default('') | trim) == 'changed'
